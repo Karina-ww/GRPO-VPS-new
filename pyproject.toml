@@ -1,0 +1,71 @@
+# -------------------------------
+# build-system
+# -------------------------------
+[build-system]
+requires = [
+    "setuptools>=61.0",
+    "wheel"
+]
+build-backend = "setuptools.build_meta"
+
+# -------------------------------
+# project (PEP 621 metadata)
+# -------------------------------
+[project]
+name = "verl"
+dynamic = ["version"]
+description = "verl: Volcano Engine Reinforcement Learning for LLM"
+license = {file = "LICENSE"}
+readme = {file = "README.md", content-type = "text/markdown"}
+requires-python = ">=3.10"
+
+authors = [
+  { name = "Bytedance - Seed - MLSys", email = "zhangchi.usc1992@bytedance.com" },
+  { name = "Bytedance - Seed - MLSys", email = "gmsheng@connect.hku.hk" },
+]
+
+dependencies = [
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest",
+  "yapf",
+  "py-spy==0.4.0",
+]
+prime = ["pyext"]
+gpu = [
+    "liger-kernel",
+    "flash-attn==2.7.4.post1"
+]
+all = [
+    "pytest", "yapf", "py-spy==0.4.0",
+    "pyext",
+    "liger-kernel", "flash-attn==2.7.4.post1"
+]
+
+[project.urls]
+Homepage = "https://github.com/volcengine/verl"
+
+# -------------------------------
+# tool.setuptools - Additional config
+# -------------------------------
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.dynamic]
+version = {file = "verl/version/version"}
+
+[tool.setuptools.package-dir]
+"" = "."
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["verl*"]
+exclude = ["tests*"]
+
+[tool.setuptools.package-data]
+verl = [
+  "version/*",
+  "trainer/config/*.yaml"
+]
