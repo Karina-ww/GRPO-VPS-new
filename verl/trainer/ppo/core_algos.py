@@ -508,11 +508,196 @@ def compute_grpo_nostd_outcome_advantage(token_level_rewards: torch.Tensor,
             scores[i] = (scores[i] - id2mean[index[i]]) / (id2std[index[i]] + epsilon)
             # stds[i] = id2std[index[i]]
         scores = scores.unsqueeze(-1).tile([1, response_length]) * eos_mask
-        scores = scores + values
+        scores = scores + 0.6*values
         # Calculate filter rate
         # filter_rate = filtered_count / bsz
 
     return scores, scores
+
+
+# def compute_ppo_step_advantage(token_level_rewards: torch.Tensor,
+#                                    eos_mask: torch.Tensor,
+#                                    index: torch.Tensor,
+#                                    values: torch.Tensor,
+#                                    cut_counts: list,
+#                                    epsilon: float = 1e-6,
+#                                    gamma: float = 0.99):
+#     """
+#     Compute advantage for PPO with step-level values.
+#     Args:
+#         token_level_rewards: `(torch.Tensor)`
+#             shape: (bs, response_length)
+#         eos_mask: `(torch.Tensor)`
+#             shape: (bs, response_length)
+#         values: `(torch.Tensor)`
+#             shape: (bs, response_length) - sparse, only has values at segment end tokens
+#         cut_counts: `(list)`
+#             List[List[int]], cut_counts[i] contains segment boundary indices for sample i
+#             e.g., [0, 10, 50, 100] means segments are [0-9], [10-49], [50-99], [100-end]
+    
+#     Returns:
+#         advantages: `(torch.Tensor)`
+#             shape: (bs, response_length)
+#         Returns: `(torch.Tensor)`
+#             shape: (bs, response_length)
+#     """
+#     response_length = token_level_rewards.shape[-1]
+#     scores = token_level_rewards.sum(dim=-1)
+#     # Calculate filter rate and create stds tensor
+#     filtered_count = 0
+#     stds = torch.zeros_like(scores)
+#     bsz, L = values.shape
+
+#     id2score = defaultdict(list)
+#     id2mean = {}
+#     id2std = {}
+
+#     # print("===========cut_counts==================", cut_counts)
+#     # print(cut_counts)
+
+#     with torch.no_grad():
+#         bsz = scores.shape[0]
+#         for i in range(bsz):
+#             id2score[index[i]].append(scores[i])
+#         for idx in id2score:
+#             if len(id2score[idx]) == 1:
+#                 id2mean[idx] = torch.tensor(0.0)
+#                 id2std[idx] = torch.tensor(1.0)
+#             elif len(id2score[idx]) > 1:
+#                 id2mean[idx] = torch.mean(torch.tensor(id2score[idx]))
+#                 id2std[idx] = torch.std(torch.tensor([id2score[idx]]))
+#             else:
+#                 raise ValueError(f"no score in prompt index: {idx}")
+        
+#         # 归一化outcome scores（用于在分段末尾token加上outcome reward）
+#         normalized_scores = torch.zeros_like(scores)
+#         for i in range(bsz):
+#             normalized_scores[i] = (scores[i] - id2mean[index[i]]) / (id2std[index[i]] + epsilon)
+        
+#         # 使用cut_counts来确定分段边界
+#         V_total = values.clone()
+
+#         for i in range(bsz):
+#             if i >= len(cut_counts) or len(cut_counts[i]) <= 1:
+#                 continue
+
+#             # cut_counts[i] = [0, end1+1, end2+1, ..., endk+1]
+#             # 分段末尾token的索引（相对于response起始）
+#             segment_ends = [cut_counts[i][j] - 1 for j in range(1, len(cut_counts[i]))]
+
+#             # ✅ 在每个分段的末尾token都加上归一化的outcome reward
+#             for end_idx in segment_ends:
+#                 if end_idx < L and eos_mask[i, end_idx] == 1.0:
+#                     V_total[i, end_idx] = V_total[i, end_idx] + normalized_scores[i]
+
+#             # 在每个分段内部进行累积计算（从后往前）
+#             for j in range(len(segment_ends)):
+#                 # 当前分段的起始和结束位置
+#                 start_idx = cut_counts[i][j]   # 分段起始（包含）
+#                 end_idx = segment_ends[j]      # 分段结束（包含）
+
+#                 # 从end_idx-1倒推到start_idx
+#                 for t in range(end_idx - 1, start_idx - 1, -1):
+#                     if t >= 0 and t < L and eos_mask[i, t] == 1.0:
+#                         V_total[i, t] = values[i, t] + gamma * V_total[i, t + 1]
+
+                
+#         # 在每个分段内进行累积计算
+#         # for i in range(bsz):
+#         #     if i >= len(cut_counts) or len(cut_counts[i]) <= 1:
+#         #         continue
+                
+#         #     # cut_counts[i] = [0, end1+1, end2+1, ..., endk+1]
+#         #     # 分段末尾token的索引（相对于response起始）
+#         #     segment_ends = [cut_counts[i][j] - 1 for j in range(1, len(cut_counts[i]))]
+            
+#         #     # 在最后一个分段的末尾token加上归一化的outcome reward
+#         #     # 注意：只在最后一个分段末尾加outcome reward
+#         #     if len(segment_ends) > 0:
+#         #         last_seg_end = segment_ends[-1]
+#         #         if last_seg_end < L and eos_mask[i, last_seg_end] == 1.0:
+#         #             V_total[i, last_seg_end] = V_total[i, last_seg_end] + normalized_scores[i]
+            
+#         #     # 在每个分段内部进行累积计算（从后往前）
+#         #     for j in range(len(segment_ends)):
+#         #         # 当前分段的起始和结束位置
+#         #         start_idx = cut_counts[i][j]  # 分段起始（包含）
+#         #         end_idx = segment_ends[j]      # 分段结束（包含）
+                
+#         #         # 从end_idx-1倒推到start_idx
+#         #         for t in range(end_idx - 1, start_idx - 1, -1):
+#         #             if t >= 0 and t < L and eos_mask[i, t] == 1.0:
+#         #                 V_total[i, t] = values[i, t] + gamma * V_total[i, t + 1]
+        
+#         V_total = V_total * eos_mask
+
+#     return V_total, V_total
+
+
+
+def compute_ppo_step_advantage(token_level_rewards: torch.Tensor,
+                                   eos_mask: torch.Tensor,
+                                   index: torch.Tensor,
+                                   values: torch.Tensor,
+                                   epsilon: float = 1e-6,
+                                   gamma: float = 0.9):
+    """
+    Compute advantage for GRPO, operating only on Outcome reward 
+    (with only one scalar reward for each response).
+    Args:
+        token_level_rewards: `(torch.Tensor)`
+            shape: (bs, response_length)
+        eos_mask: `(torch.Tensor)`
+            shape: (bs, response_length)
+        values: `(torch.Tensor)`
+            shape: (bs, response_length)
+    
+    Returns:
+        advantages: `(torch.Tensor)`
+            shape: (bs, response_length)
+        Returns: `(torch.Tensor)`
+            shape: (bs, response_length)
+    """
+    response_length = token_level_rewards.shape[-1]
+    scores = token_level_rewards.sum(dim=-1)
+    # Calculate filter rate and create stds tensor
+    filtered_count = 0
+    stds = torch.zeros_like(scores)
+    bsz, L = values.shape
+
+    id2score = defaultdict(list)
+    id2mean = {}
+    id2std = {}
+
+    with torch.no_grad():
+        bsz = scores.shape[0]
+        for i in range(bsz):
+            id2score[index[i]].append(scores[i])
+        for idx in id2score:
+            if len(id2score[idx]) == 1:
+                id2mean[idx] = torch.tensor(0.0)
+                id2std[idx] = torch.tensor(1.0)
+            elif len(id2score[idx]) > 1:
+                id2mean[idx] = torch.mean(torch.tensor(id2score[idx]))
+                id2std[idx] = torch.std(torch.tensor([id2score[idx]]))
+            else:
+                raise ValueError(f"no score in prompt index: {idx}")
+        for i in range(bsz):
+            scores[i] = (scores[i] - id2mean[index[i]]) / id2std[index[i]]
+            # stds[i] = id2std[index[i]]
+        scores = scores.unsqueeze(-1).tile([1, response_length]) * eos_mask
+
+        V_total = torch.zeros_like(values)
+        V_total[:, -1] = values[:, -1]
+
+        for t in range(L - 2, -1, -1):
+            V_total[:, t] = values[:, t] + gamma * V_total[:, t+1]
+
+        V_total = V_total * eos_mask
+        scores = scores + V_total
+
+    return scores, scores
+
 
 def compute_grpo_nostd_outcome_advantage_old(token_level_rewards: torch.Tensor,
                                    eos_mask: torch.Tensor,

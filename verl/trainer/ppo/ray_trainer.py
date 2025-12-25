@@ -27,6 +27,7 @@ from pprint import pprint
 from typing import Type, Dict, List
 from omegaconf import ListConfig
 import numpy as np
+import pandas as pd
 import ray
 import torch
 from codetiming import Timer
@@ -93,6 +94,7 @@ class AdvantageEstimator(str, Enum):
     GRPO_STEP = "grpo_step"
     DrGRPO = "drgrpo"
     STEP_only = "step_only"
+    PPO_STEP = "ppo_step"
 
 
 @dataclass
@@ -195,7 +197,7 @@ def compute_response_mask(data: DataProto):
     return attention_mask[:, -response_length:]
 
 
-def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=0.95, num_repeat=1, norm_adv_by_std_in_grpo=True, actor_rollout_wg=None):
+def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=0.95, num_repeat=1, norm_adv_by_std_in_grpo=True, actor_rollout_wg=None, count_down=None):
     # Back-compatible with trainers that do not compute response mask in fit
     if "response_mask" not in data.batch.keys():
         data.batch["response_mask"] = compute_response_mask(data)
@@ -243,6 +245,17 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=0.95, num_r
             eos_mask=data.batch["response_mask"],
             index=data.non_tensor_batch["uid"],
             values=data.batch["values"]
+        )
+        data.batch["advantages"] = advantages
+        data.batch["returns"] = returns
+    elif adv_estimator == AdvantageEstimator.PPO_STEP:
+        # breakpoint()
+        advantages, returns = core_algos.compute_ppo_step_advantage(
+            token_level_rewards=data.batch["token_level_rewards"],
+            eos_mask=data.batch["response_mask"],
+            index=data.non_tensor_batch["uid"],
+            values=data.batch["values"],
+            # cut_counts=count_down
         )
         data.batch["advantages"] = advantages
         data.batch["returns"] = returns
@@ -375,13 +388,111 @@ class RayPPOTrainer:
             AdvantageEstimator.GRPO_STEP,
             AdvantageEstimator.DrGRPO,
             AdvantageEstimator.STEP_only,
+            AdvantageEstimator.PPO_STEP,
         ]:
             self.use_critic = False
         else:
             raise NotImplementedError
 
         self._validate_config()
+        self._create_dataset_for_llama_and_gemma()
         self._create_dataloader()
+
+    def _create_dataset_for_llama_and_gemma(self):
+        """Create datasets for Llama and Gemma models with special handling"""
+        # Check if model path contains 'llama' or 'gemma'
+        if any(text in self.config.actor_rollout_ref.model.path.lower() for text in ['llama', 'gemma']):
+            # llama/gemma tokenizer does not support truncation, so we use 'error' to raise error when the prompt is too long
+            print(f"Detected Llama/Gemma model: {self.config.actor_rollout_ref.model.path}")
+            
+            # For Gemma, we only support specific format modes
+            format_mode = self.config.reward_model.get('format_mode', 'Qwen')
+            print(f"Current format_mode: {format_mode}")
+            
+            # Convert file paths to lists if they aren't already
+            if not isinstance(self.config.data.train_files, (List, ListConfig)):
+                self.config.data.train_files = [self.config.data.train_files]
+            if not isinstance(self.config.data.val_files, (List, ListConfig)):
+                self.config.data.val_files = [self.config.data.val_files]
+            
+            # Process and modify prompts for Llama/Gemma format
+            def modify_prompt(row):
+                """Modify prompt to add format instructions for Llama/Gemma models"""
+                # Check if row is empty or already processed
+                if not row or len(row) == 0:
+                    return row
+                
+                # Check if first message is system prompt (has role='system')
+                # If yes, remove it; if no (like your data), keep as is
+                if row[0].get('role') == 'system':
+                    row = row[1:]  # remove system prompt
+                
+                # Ensure we still have messages after potential system prompt removal
+                if len(row) == 0:
+                    return row
+                
+                # Add format instruction to the first user message
+                row[0]['content'] = row[0]['content'] + "\nPlease reason step by step, and put your final answer within <answer> </answer>."
+                
+                # Add specific instructions for multiple choice datasets (optional)
+                # if any(text in fn for text in ['MMLUPro', 'gpqa_diamond', 'WebInstruct-verified', 'SuperGPQA']):
+                #     row[0]['content'] = row[0]['content'] + '\nPlease only provide the letter of the answer in the tags.'
+                
+                return row
+            
+            # Process train and val files
+            for files in [self.config.data.train_files, self.config.data.val_files]:
+                for fn in files:
+                    if fn is None:
+                        continue
+                        
+                    if not os.path.exists(fn):
+                        print(f"WARNING: Data file not found: {fn}")
+                        continue
+                    
+                    # Check if modified version already exists
+                    if 'llama_and_gemma' in fn:
+                        print(f"File already processed for Llama/Gemma: {fn}")
+                        continue
+                    
+                    # Read and modify the data
+                    df = pd.read_parquet(fn)
+                    print(f"Processing {fn}, shape: {df.shape}")
+                    
+                    # Apply prompt modification
+                    df['prompt'] = df['prompt'].apply(modify_prompt)
+                    
+                    # Save to new location with '_llama_and_gemma' suffix
+                    if '/test/' in fn:
+                        save_path = fn.replace('/test/', '/test_llama_and_gemma/')
+                    elif '/train/' in fn:
+                        save_path = fn.replace('/train/', '/train_llama_and_gemma/')
+                    else:
+                        # Fallback: add suffix to filename
+                        base_dir = os.path.dirname(fn)
+                        base_name = os.path.basename(fn)
+                        save_path = os.path.join(base_dir, 'llama_and_gemma', base_name)
+                    
+                    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+                    assert save_path != fn, f"Save path same as input: {save_path=} {fn=}"
+                    
+                    print(f"Saving modified prompts to {save_path}")
+                    df.to_parquet(save_path, index=False)
+            
+            # Update config to use modified files
+            self.config.data.train_files = [
+                file.replace('/train/', '/train_llama_and_gemma/') if '/train/' in file 
+                else os.path.join(os.path.dirname(file), 'llama_and_gemma', os.path.basename(file))
+                for file in self.config.data.train_files if file is not None
+            ]
+            self.config.data.val_files = [
+                file.replace('/test/', '/test_llama_and_gemma/') if '/test/' in file
+                else os.path.join(os.path.dirname(file), 'llama_and_gemma', os.path.basename(file))
+                for file in self.config.data.val_files if file is not None
+            ]
+            
+            print(f"Updated train_files: {self.config.data.train_files}")
+            print(f"Updated val_files: {self.config.data.val_files}")
 
     def _validate_config(self):
         config = self.config
@@ -1104,13 +1215,16 @@ class RayPPOTrainer:
                               )
 
                             batch.batch["token_level_rewards"] = batch.batch["token_level_scores"]
+                            
+                            # breakpoint()
 
                             batch = compute_advantage(
                                 batch,
                                 adv_estimator=self.config.algorithm.adv_estimator,
                                 gamma=self.config.algorithm.gamma,
                                 lam=self.config.algorithm.lam,
-                                num_repeat=self.config.actor_rollout_ref.rollout.n
+                                num_repeat=self.config.actor_rollout_ref.rollout.n,
+                                count_down=cut_counts_for_log
                             )
 
                         else:
@@ -1427,6 +1541,103 @@ class RayPPOTrainer:
             selected.append(L - 1)
         return sorted(set(selected))
 
+    def _adaptive_segment_by_entropy_density(self,
+                                           entropy_vec: torch.Tensor,
+                                           valid_len: int,
+                                           top_ratio: float = 0.05,
+                                           min_points_per_seg: int = 3,
+                                           min_gap: int = 16,
+                                           min_seg_len: int = 20,
+                                           max_seg_len: int = 300) -> list[int]:
+        """
+        自适应分段：每段至少包含 min_points_per_seg 个高熵点（最低保障+灵活）。
+        
+        策略：
+        1. 找到 top_ratio% 的高熵候选点
+        2. 过滤掉间隔 < min_gap 的点
+        3. 从左到右贪心分段，每段收集至少 min_points_per_seg 个高熵点
+        4. 如果段长超过 max_seg_len，强制切分
+        5. 如果高熵点太少，回退到均匀分段
+        
+        返回：段末索引列表（response 局部坐标），最后一个恒为 L-1
+        """
+        L = int(valid_len)
+        e_vec = entropy_vec[:L].detach()
+        
+        # 边界检查
+        if L <= min_seg_len:
+            return [L - 1]  # 太短，只有一段
+        
+        # 1. 找到 top ratio% 高熵候选
+        n_candidates = max(min_points_per_seg, int(L * top_ratio))
+        n_candidates = min(n_candidates, L)  # 不超过总长度
+        _, top_indices = torch.topk(e_vec, n_candidates, largest=True)
+        candidates = sorted(top_indices.tolist())
+        
+        # 2. 过滤掉过近的点（保持 min_gap）
+        filtered = []
+        for idx in candidates:
+            if len(filtered) == 0 or idx - filtered[-1] >= min_gap:
+                filtered.append(idx)
+        
+        # 3. 如果高熵点太少，回退到均匀分段
+        if len(filtered) < min_points_per_seg:
+            # 根据长度自适应段数
+            n_segs = max(1, L // max_seg_len)
+            return self._pick_k_uniform_snap_peaks(
+                entropy_vec=entropy_vec,
+                valid_len=valid_len,
+                k=n_segs,
+                snap_window=None,
+                prefer_near_anchor=True
+            )
+        
+        # 4. 贪心分段：每段至少包含 min_points_per_seg 个高熵点
+        segment_ends = []
+        current_seg_start = 0
+        points_in_current_seg = []
+        
+        for point_idx in filtered:
+            points_in_current_seg.append(point_idx)
+            
+            # 检查是否满足切分条件
+            should_cut = False
+            
+            # 条件1：已收集足够高熵点
+            if len(points_in_current_seg) >= min_points_per_seg:
+                should_cut = True
+            
+            # 条件2：段长超过最大限制（强制切分）
+            if point_idx - current_seg_start > max_seg_len:
+                should_cut = True
+            
+            # 执行切分
+            if should_cut:
+                segment_ends.append(point_idx)
+                current_seg_start = point_idx + 1
+                points_in_current_seg = []
+        
+        # 5. 处理剩余部分：确保最后一段覆盖到 L-1
+        if len(segment_ends) == 0 or segment_ends[-1] != L - 1:
+            # 如果还有未分配的高熵点，把最后一个加进来
+            if len(points_in_current_seg) > 0:
+                segment_ends.append(points_in_current_seg[-1])
+            # 确保覆盖到最后
+            if segment_ends[-1] != L - 1:
+                segment_ends.append(L - 1)
+        
+        # 6. 去重并严格递增
+        uniq = []
+        for x in segment_ends:
+            if len(uniq) == 0 or x > uniq[-1]:
+                uniq.append(x)
+        
+        # 7. 最后的安全检查：确保至少有一个段
+        if len(uniq) == 0:
+            uniq = [L - 1]
+        
+        return uniq
+
     def _build_context_gt_batch(self,
                             batch: DataProto,
                             ground_truth_list: list[str],
@@ -1529,17 +1740,30 @@ class RayPPOTrainer:
 
         # 1) 选切点（以响应局部索引计），再转成“前缀 token 数”
         cut_counts: list[list[int]] = []
+        step_rule = self.config.algorithm.get("step_rule", "uniform")
+        
         for i in range(B):
-            if self.config.algorithm.get("step_rule","uniform") == "top10":
-                 ends = self._pick_k_entropy_peaks_with_gap(
+            if step_rule == "top10":
+                ends = self._pick_k_entropy_peaks_with_gap(
                     entropy_vec=response_entropy[i],
                     valid_len=int(valid_lens[i]),
                     k=k,
                     top_ratio=0.1,
                     min_gap=min_gap
                 )
-            else:
-               ends = self._pick_k_uniform_snap_peaks(
+            elif step_rule == "adaptive":
+                # 自适应分段：每段至少包含 min_points_per_seg 个高熵点
+                ends = self._adaptive_segment_by_entropy_density(
+                    entropy_vec=response_entropy[i],
+                    valid_len=int(valid_lens[i]),
+                    top_ratio=self.config.algorithm.get("adaptive_top_ratio", 0.05),
+                    min_points_per_seg=self.config.algorithm.get("min_points_per_seg", 3),
+                    min_gap=min_gap,
+                    min_seg_len=self.config.algorithm.get("min_seg_len", 20),
+                    max_seg_len=self.config.algorithm.get("max_seg_len", 300)
+                )
+            else:  # uniform
+                ends = self._pick_k_uniform_snap_peaks(
                     entropy_vec=response_entropy[i],
                     valid_len=int(valid_lens[i]),
                     k=k,                      
@@ -1555,10 +1779,20 @@ class RayPPOTrainer:
             ground_truth_list=ground_truth_list,
             cut_counts=cut_counts
         )
-        # print("**** pr_batch ****", pr_batch)
-        # 3) 前向一次得到每条上下文的 GT token 对数概率均值 => V_j
+        
+        # 3) Padding 处理：确保可以被 GPU 数量整除
+        world_size = self.actor_rollout_wg.world_size
+        original_pr_batch_size = pr_batch.batch['input_ids'].size(0)
+        pr_batch_padded, pad_size = pad_dataproto_to_divisor(pr_batch, world_size)
+        
+        # print(f"[DEBUG] Original pr_batch size: {original_pr_batch_size}, Padded: {original_pr_batch_size + pad_size}, World size: {world_size}")
+        
+        # 4) 前向一次得到每条上下文的 GT token 对数概率均值 => V_j
         # breakpoint()
-        pr_old = self.actor_rollout_wg.compute_log_prob(pr_batch)
+        pr_old_padded = self.actor_rollout_wg.compute_log_prob(pr_batch_padded)
+        
+        # 5) Unpadding：去除填充部分
+        pr_old = unpad_dataproto(pr_old_padded, pad_size=pad_size)
  
         log_probs = pr_old.batch['old_log_probs'].to(device)        # [B*(k+1), L]
         gt_mask   = pr_batch.batch['ground_truth_mask'].to(device)  # [B*(k+1), R_mask]
@@ -1581,14 +1815,9 @@ class RayPPOTrainer:
             rs = [Vs[i][j] - Vs[i][j-1] for j in range(1, len(Vs[i]))]  # 长度 k
             seg_ends = [c - 1 for c in cut_counts[i][1:]]  # 响应局部索引
             prev = 0
+ 
             for r, end_idx in zip(rs, seg_ends):
-                start =  prev
-                end   =  end_idx + 1
-                length = max(1, end - start)
-                scores[i, start:end] = r 
-                prev = end_idx + 1
-        # print("final scores", scores.size(), scores)
-        # breakpoint()
+                scores[i, end_idx] = r 
         return scores, Vs, cut_counts
 
 
@@ -1613,35 +1842,53 @@ class RayPPOTrainer:
 
         new_texts = []
         all_new_responses = []
-        # total_ground_truth = []
+        
+        # 根据 format_mode 确定使用的标签格式
+        format_mode = self.config.reward_model.get('format_mode', 'Qwen')
+        use_answer_tags = format_mode in ['gemma', 'llama']  # Gemma 和 Llama 使用 <answer> 标签
+        
         for i in range(batch_size):
             full_text = gen_texts[i]
             response_text = gen_response_texts[i].rstrip(eos_token_str)
-            # gt = ground_truth_batch[i].strip()
-            # boxed_gt = f"\\boxed{{{gt}}}"
             gt = ground_truth_batch[i].strip()
-            if len(gt) < 3:  
-                boxed_gt = f" \\boxed{{{ gt }}} "  
-            else:
-                boxed_gt = f"\\boxed{{{gt}}}"
-            # total_ground_truth.append({"raw_gt": gt, "boxed_gt": boxed_gt})
             
-
-            old_boxed, _ = extract_boxed_expr(response_text)
-            if old_boxed:
-                # print(f"[DEBUG] Found old boxed: {old_boxed}, replacing with: {boxed_gt}")
-                new_response_text = response_text.replace(old_boxed, boxed_gt)
+            # 根据格式选择标签
+            if use_answer_tags:
+                # Gemma/Llama 使用 <answer></answer> 标签
+                formatted_gt = f"<answer>{gt}</answer>"
+                old_answer, _ = extract_answer_expr(response_text)
+                if old_answer:
+                    new_response_text = response_text.replace(old_answer, formatted_gt)
+                else:
+                    # 控制拼接后的 response 长度不要超限
+                    response_ids = self.tokenizer.encode(response_text, add_special_tokens=False)
+                    gt_ids = self.tokenizer.encode(" " + formatted_gt, add_special_tokens=False)
+                    total_len = len(response_ids) + len(gt_ids)
+                    if total_len > self.config.data.max_response_length:
+                        allowed_len = self.config.data.max_response_length - len(gt_ids)
+                        response_ids = response_ids[:allowed_len]
+                        response_text = self.tokenizer.decode(response_ids, skip_special_tokens=False)
+                    new_response_text = response_text + " " + formatted_gt
             else:
-                # 控制拼接后的 response 长度不要超限
-                response_ids = self.tokenizer.encode(response_text, add_special_tokens=False)
-                boxed_gt_ids = self.tokenizer.encode(" " + boxed_gt, add_special_tokens=False)
-                total_len = len(response_ids) + len(boxed_gt_ids)
-                if total_len > self.config.data.max_response_length:
-                    allowed_len = self.config.data.max_response_length - len(boxed_gt_ids)
-                    response_ids = response_ids[:allowed_len]
-                    response_text = self.tokenizer.decode(response_ids, skip_special_tokens=False)
+                # Qwen 等使用 \boxed{} 标签
+                if len(gt) < 3:
+                    formatted_gt = f" \\boxed{{{ gt }}} "
+                else:
+                    formatted_gt = f"\\boxed{{{gt}}}"
                 
-                new_response_text = response_text + " " + boxed_gt
+                old_boxed, _ = extract_boxed_expr(response_text)
+                if old_boxed:
+                    new_response_text = response_text.replace(old_boxed, formatted_gt)
+                else:
+                    # 控制拼接后的 response 长度不要超限
+                    response_ids = self.tokenizer.encode(response_text, add_special_tokens=False)
+                    gt_ids = self.tokenizer.encode(" " + formatted_gt, add_special_tokens=False)
+                    total_len = len(response_ids) + len(gt_ids)
+                    if total_len > self.config.data.max_response_length:
+                        allowed_len = self.config.data.max_response_length - len(gt_ids)
+                        response_ids = response_ids[:allowed_len]
+                        response_text = self.tokenizer.decode(response_ids, skip_special_tokens=False)
+                    new_response_text = response_text + " " + formatted_gt
             
             # 拼接成完整新文本（替换原来的 response）
             if self.config.reward_model.get('format_mode', 'Qwen') == 'Qwen':
@@ -1650,9 +1897,15 @@ class RayPPOTrainer:
                 assistant_tag =  "<｜Assistant｜><think>\n"
             elif self.config.reward_model.get('format_mode', 'Qwen') == 'llama':
                 assistant_tag =  'assistant<|end_header_id|>\n' + '\n'
+            elif self.config.reward_model.get('format_mode', 'Qwen') == 'gemma':
+                # Gemma uses this format: <start_of_turn>model\n
+                assistant_tag = '<start_of_turn>model\n'
+            else:
+                # Default fallback
+                assistant_tag = "<|im_start|>assistant\n"
             #print("full_text", full_text)
             if assistant_tag not in full_text:
-                raise ValueError("Missing assistant tag in generated full text.")
+                raise ValueError(f"Missing assistant tag '{assistant_tag}' in generated full text. Format mode: {self.config.reward_model.get('format_mode', 'Qwen')}")
             split_pos = full_text.rfind(assistant_tag) + len(assistant_tag)
             new_text = full_text[:split_pos] + new_response_text + eos_token_str
             new_texts.append(new_text)
@@ -1672,8 +1925,13 @@ class RayPPOTrainer:
         # --- 定位 assistant 作为 response 起点 ---
         pos_start_resp_batch = self.batch_locate_substring_tokens(new_texts, assistant_tag)
 
-        # --- 定位 GT 的 boxed 出现位置（包含完整的\boxed{}）---
-        pos_gt_batch = self.batch_locate_substring_tokens(new_texts, [f"\\boxed{{{gt}}}" for gt in ground_truth_batch])
+        # --- 根据格式定位 GT 标签位置 ---
+        if use_answer_tags:
+            # Gemma/Llama: 定位 <answer>gt</answer>
+            pos_gt_batch = self.batch_locate_substring_tokens(new_texts, [f"<answer>{gt}</answer>" for gt in ground_truth_batch])
+        else:
+            # Qwen: 定位 \boxed{gt}
+            pos_gt_batch = self.batch_locate_substring_tokens(new_texts, [f"\\boxed{{{gt}}}" for gt in ground_truth_batch])
 
         # --- 构建 batch 数据 ---
         results = {
@@ -1685,13 +1943,19 @@ class RayPPOTrainer:
             f'ground_truth_mask{suffix}': [],
         }
 
-        # 预计算boxed前缀和后缀的token长度
-        boxed_prefix = "\\boxed{"
-        prefix_ids = self.tokenizer.encode(boxed_prefix, add_special_tokens=False)
-        prefix_len = len(prefix_ids)
+        # 根据格式预计算前缀和后缀的token长度
+        if use_answer_tags:
+            # <answer></answer> 格式
+            prefix_str = "<answer>"
+            suffix_str = "</answer>"
+        else:
+            # \boxed{} 格式
+            prefix_str = "\\boxed{"
+            suffix_str = "}"
         
-        boxed_suffix = "}"
-        suffix_ids = self.tokenizer.encode(boxed_suffix, add_special_tokens=False)
+        prefix_ids = self.tokenizer.encode(prefix_str, add_special_tokens=False)
+        prefix_len = len(prefix_ids)
+        suffix_ids = self.tokenizer.encode(suffix_str, add_special_tokens=False)
         suffix_len = len(suffix_ids)
 
         bad_indices = []
@@ -1931,6 +2195,24 @@ def extract_boxed_expr(s):
         full = r'\boxed{' + content + '}'
         return full, content
     return None, None
+
+def extract_answer_expr(s):
+    """从字符串中提取第一个 <answer>...</answer> 表达式，返回完整字符串和内容"""
+    start_tag = '<answer>'
+    end_tag = '</answer>'
+    start_idx = s.find(start_tag)
+    if start_idx == -1:
+        return None, None
+    
+    content_start = start_idx + len(start_tag)
+    end_idx = s.find(end_tag, content_start)
+    
+    if end_idx == -1:
+        return None, None
+    
+    content = s[content_start:end_idx]
+    full = start_tag + content + end_tag
+    return full, content
 
 def find_subsequence(tokens, subseq):
     """从token列表中查找子序列位置"""

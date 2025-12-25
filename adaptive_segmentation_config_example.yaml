@@ -1,0 +1,76 @@
+# 自适应分段配置示例
+# 将此配置添加到你的训练配置文件中
+
+algorithm:
+  # 分段策略选择：
+  # - "uniform": 均匀分段（原始方法，固定 k 段）
+  # - "top10": 基于 top 10% 高熵点的固定 k 段分割
+  # - "adaptive": 自适应分段（推荐！每段至少包含固定数量高熵点）
+  step_rule: "adaptive"  # 改为 adaptive 启用新方法
+  
+  # ===== 自适应分段参数（仅当 step_rule="adaptive" 时有效）=====
+  
+  # top_ratio: 高熵候选点比例（0-1之间）
+  # 从 response 中选择熵最高的 top_ratio% 的 token 作为候选切分点
+  # 建议：0.03-0.1，太小可能找不到足够点，太大会包含低熵噪音
+  adaptive_top_ratio: 0.05  # 默认 5%
+  
+  # min_points_per_seg: 每段至少包含的高熵点数量
+  # 这是"最低保障"机制，确保每段都有相似的"决策难度"
+  # 建议：2-4，取决于你的任务复杂度
+  min_points_per_seg: 3  # 默认 3 个
+  
+  # min_seg_len: 段最小长度（token 数）
+  # 防止段太短导致训练不稳定
+  # 建议：15-30
+  min_seg_len: 20  # 默认 20
+  
+  # max_seg_len: 段最大长度（token 数）
+  # 如果两个高熵点距离超过此值，会强制插入切分点
+  # 建议：200-400，取决于你的 max_response_length
+  max_seg_len: 300  # 默认 300
+  
+  # ===== 通用参数（所有策略都适用）=====
+  
+  # step_prob_reward_min_gap: 相邻高熵点的最小间隔
+  # 避免高熵点过于集中
+  step_prob_reward_min_gap: 16  # 默认 16
+  
+  # step_prob_reward_k: 固定段数（仅用于 uniform 和 top10 策略）
+  # adaptive 策略会自动计算段数，无需设置此参数
+  step_prob_reward_k: 4  # 当 step_rule="uniform" 或 "top10" 时生效
+
+
+# ===== 使用示例 =====
+
+# 示例 1：短 response（100-200 tokens）
+# algorithm:
+#   step_rule: "adaptive"
+#   adaptive_top_ratio: 0.08  # 提高比例以找到更多候选点
+#   min_points_per_seg: 2      # 减少每段要求
+#   min_seg_len: 15
+#   max_seg_len: 150
+
+# 示例 2：长 response（500-1000 tokens）
+# algorithm:
+#   step_rule: "adaptive"
+#   adaptive_top_ratio: 0.04  # 降低比例避免太多切分
+#   min_points_per_seg: 4      # 增加每段要求
+#   min_seg_len: 30
+#   max_seg_len: 400
+
+# 示例 3：简单任务（模型很确定，整体熵低）
+# algorithm:
+#   step_rule: "adaptive"
+#   adaptive_top_ratio: 0.1   # 提高比例因为高熵点少
+#   min_points_per_seg: 2      # 降低要求
+#   min_seg_len: 20
+#   max_seg_len: 300
+
+# 示例 4：困难任务（模型不确定，整体熵高）
+# algorithm:
+#   step_rule: "adaptive"
+#   adaptive_top_ratio: 0.03  # 降低比例只取最高的
+#   min_points_per_seg: 4      # 提高要求确保每段质量
+#   min_seg_len: 25
+#   max_seg_len: 250

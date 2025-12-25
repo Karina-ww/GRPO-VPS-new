@@ -1,0 +1,184 @@
+data:
+  tokenizer: null
+  train_files: /jiangwenhao/wengtengjin/grpo-vps/datasets/decomposed/math/train.parquet
+  val_files:
+  - /jiangwenhao/wengtengjin/grpo-vps/datasets/decomposed/math/test.parquet
+  - /jiangwenhao/wengtengjin/grpo-vps/datasets/decomposed/amc23/test.parquet
+  prompt_key: prompt
+  reward_fn_key: data_source
+  max_prompt_length: 1024
+  max_response_length: 3072
+  train_batch_size: 512
+  val_batch_size: null
+  return_raw_input_ids: false
+  return_raw_chat: false
+  shuffle: true
+  truncation: error
+actor_rollout_ref:
+  hybrid_engine: true
+  model:
+    path: /jiangwenhao/wengtengjin/models/Qwen2.5-Math-1.5B
+    external_lib: null
+    override_config: {}
+    enable_gradient_checkpointing: true
+    use_remove_padding: true
+  actor:
+    strategy: fsdp
+    ppo_mini_batch_size: 128
+    ppo_micro_batch_size: null
+    ppo_micro_batch_size_per_gpu: 8
+    use_dynamic_bsz: true
+    ppo_max_token_len_per_gpu: 8192
+    grad_clip: 1.0
+    clip_ratio: 0.2
+    loss_agg_mode: seq-mean-token-mean
+    entropy_coeff: 0
+    use_kl_loss: false
+    kl_loss_coef: 0.0
+    kl_loss_type: low_var_kl
+    ppo_epochs: 1
+    shuffle: false
+    ulysses_sequence_parallel_size: 1
+    optim:
+      lr: 1.0e-06
+      lr_warmup_steps_ratio: 0.05
+      min_lr_ratio: null
+      warmup_style: constant
+      total_training_steps: -1
+    fsdp_config:
+      wrap_policy:
+        min_num_params: 0
+      param_offload: true
+      optimizer_offload: true
+      fsdp_size: -1
+    policy_loss:
+      loss_mode: vanilla
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.27
+  ref:
+    fsdp_config:
+      param_offload: true
+      wrap_policy:
+        min_num_params: 0
+    log_prob_micro_batch_size: null
+    log_prob_micro_batch_size_per_gpu: null
+    log_prob_use_dynamic_bsz: true
+    log_prob_max_token_len_per_gpu: 12288
+    ulysses_sequence_parallel_size: 1
+  rollout:
+    name: vllm
+    temperature: 1.0
+    top_k: -1
+    top_p: 1.0
+    prompt_length: ${data.max_prompt_length}
+    response_length: ${data.max_response_length}
+    dtype: bfloat16
+    gpu_memory_utilization: 0.8
+    ignore_eos: false
+    enforce_eager: true
+    free_cache_engine: true
+    load_format: dummy_dtensor
+    tensor_model_parallel_size: 1
+    max_num_batched_tokens: 4096
+    max_num_seqs: 1024
+    log_prob_micro_batch_size: null
+    log_prob_micro_batch_size_per_gpu: null
+    log_prob_use_dynamic_bsz: true
+    log_prob_max_token_len_per_gpu: 12288
+    disable_log_stats: true
+    enable_chunked_prefill: true
+    do_sample: true
+    'n': 4
+    val_kwargs:
+      top_k: -1
+      top_p: 0.7
+      temperature: 1.0
+      'n': 1
+      do_sample: true
+critic:
+  strategy: fsdp
+  optim:
+    lr: 1.0e-05
+    lr_warmup_steps_ratio: 0.0
+    min_lr_ratio: null
+    warmup_style: constant
+    total_training_steps: -1
+  model:
+    path: ~/models/deepseek-llm-7b-chat
+    tokenizer_path: ${actor_rollout_ref.model.path}
+    override_config: {}
+    external_lib: ${actor_rollout_ref.model.external_lib}
+    enable_gradient_checkpointing: true
+    use_remove_padding: false
+    fsdp_config:
+      param_offload: false
+      optimizer_offload: false
+      wrap_policy:
+        min_num_params: 0
+      fsdp_size: -1
+  ppo_mini_batch_size: ${actor_rollout_ref.actor.ppo_mini_batch_size}
+  ppo_micro_batch_size: null
+  ppo_micro_batch_size_per_gpu: null
+  forward_micro_batch_size: ${critic.ppo_micro_batch_size}
+  forward_micro_batch_size_per_gpu: ${critic.ppo_micro_batch_size_per_gpu}
+  use_dynamic_bsz: ${actor_rollout_ref.actor.use_dynamic_bsz}
+  ppo_max_token_len_per_gpu: 32768
+  forward_max_token_len_per_gpu: ${critic.ppo_max_token_len_per_gpu}
+  ulysses_sequence_parallel_size: 1
+  ppo_epochs: ${actor_rollout_ref.actor.ppo_epochs}
+  shuffle: ${actor_rollout_ref.actor.shuffle}
+  grad_clip: 1.0
+  cliprange_value: 0.5
+reward_model:
+  enable: false
+  strategy: fsdp
+  model:
+    input_tokenizer: ${actor_rollout_ref.model.path}
+    path: /home/ywxzml3j/ywxzml3juser28/workspace/models/Skywork-o1-Open-PRM-Qwen-2.5-1.5B
+    external_lib: ${actor_rollout_ref.model.external_lib}
+    use_remove_padding: false
+    fsdp_config:
+      min_num_params: 0
+      param_offload: false
+      fsdp_size: -1
+  micro_batch_size: null
+  micro_batch_size_per_gpu: 8
+  max_length: null
+  ulysses_sequence_parallel_size: 1
+  use_dynamic_bsz: true
+  forward_max_token_len_per_gpu: 24000
+  reward_manager: naive
+algorithm:
+  gamma: 1.0
+  lam: 0.95
+  adv_estimator: grpo
+  kl_penalty: kl
+  kl_ctrl:
+    type: fixed
+    kl_coef: 0.0
+  use_step_prob_reward: false
+  step_prob_reward_k: 3
+  step_prob_reward_min_gap: 50
+  step_prob_reward_assign_mode: segment_last_token
+trainer:
+  balance_batch: true
+  total_epochs: 20
+  total_training_steps: null
+  project_name: ppoReward
+  experiment_name: GRPO-qwenMath-1B-test
+  logger:
+  - console
+  - swanlab
+  val_generations_to_log_to_wandb: 0
+  nnodes: 1
+  n_gpus_per_node: 4
+  save_freq: 10
+  resume_mode: auto
+  resume_from_path: false
+  test_freq: 5
+  critic_warmup: 0
+  default_hdfs_dir: null
+  remove_previous_ckpt_in_save: false
+  del_local_ckpt_after_load: false
+  default_local_dir: data/checkpoints/GRPO-qwenMath-1B-test
+  val_before_train: true
