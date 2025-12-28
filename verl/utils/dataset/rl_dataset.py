@@ -137,8 +137,10 @@ class RLHFDataset(Dataset):
     def __getitem__(self, item):
         """
         Note that we also return the raw_input_ids so that it can be combined with other chat template
+        Supports both standard format and RLPR format with data_source and reward_model fields
         """
         row_dict = self.dataframe.iloc[item].to_dict()
+        # print("===row_dict keys:===", row_dict)
 
         chat = row_dict.pop(self.prompt_key)
 
@@ -167,6 +169,20 @@ class RLHFDataset(Dataset):
         # add index for each prompt
         index = row_dict.get("extra_info", {}).get("index", 0)
         row_dict["index"] = index
+        
+        # Extract RLPR-specific fields if present
+        # data_source: for routing to correct reward function
+        if 'data_source' in row_dict:
+            row_dict['data_source'] = row_dict['data_source']
+        
+        # ground_truth: from reward_model.ground_truth
+        if 'reward_model' in row_dict and isinstance(row_dict['reward_model'], dict):
+            row_dict['ground_truth'] = row_dict['reward_model'].get('ground_truth', '')
+            row_dict['reward_style'] = row_dict['reward_model'].get('style', 'rule')
+        
+        # Store original prompt for reward calculation
+        row_dict['prompt_text'] = prompt_with_chat_template
+        # Extract RLPR-specific fields if present
 
         return row_dict
 

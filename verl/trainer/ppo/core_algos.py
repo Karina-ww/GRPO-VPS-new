@@ -508,7 +508,7 @@ def compute_grpo_nostd_outcome_advantage(token_level_rewards: torch.Tensor,
             scores[i] = (scores[i] - id2mean[index[i]]) / (id2std[index[i]] + epsilon)
             # stds[i] = id2std[index[i]]
         scores = scores.unsqueeze(-1).tile([1, response_length]) * eos_mask
-        scores = scores + 0.6*values
+        scores = scores + values
         # Calculate filter rate
         # filter_rate = filtered_count / bsz
 

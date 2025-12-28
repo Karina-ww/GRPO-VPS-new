@@ -1184,7 +1184,7 @@ class RayPPOTrainer:
                             ### WWW:rule base reward ######
 
                             k = int(self.config.algorithm.get("step_prob_reward_k", 4))
-                            min_gap = int(self.config.algorithm.get("step_prob_reward_min_gap", 100))
+                            min_gap = int(self.config.algorithm.get("step_prob_reward_min_gap", 20))
                             assign_mode = self.config.algorithm.get("step_prob_reward_assign_mode", "segment_last_token")
                             # print("batch.non_tensor_batch", batch.non_tensor_batch.keys())
                             # print("non_tensor_batch", batch.non_tensor_batch)
@@ -1236,13 +1236,16 @@ class RayPPOTrainer:
                             # we combine with rule-based rm
                             reward_extra_infos_dict: dict[str, list]
                             try:
+                                # breakpoint()
                                 reward_result = self.reward_fn(batch, return_dict=True)
+                                # breakpoint()
                                 reward_tensor = reward_result["reward_tensor"]
                                 reward_extra_infos_dict = reward_result["reward_extra_info"]
                             except Exception as e:
                                 print(f"Error in reward_fn: {e}")
                                 reward_tensor = self.reward_fn(batch)
                                 reward_extra_infos_dict = {}
+                            print("===reward tensor===", reward_tensor)
                             batch.batch["token_level_scores"] = reward_tensor
 
                             print(f"{list(reward_extra_infos_dict.keys())=}")

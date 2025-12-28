@@ -125,7 +125,7 @@ python3 -m verl.trainer.main_ppo \
     +algorithm.use_step_prob_reward=true \
     +algorithm.step_prob_reward_k=3 \
     +algorithm.step_rule="${step_rule}" \
-    +algorithm.step_prob_reward_min_gap=50 \
+    +algorithm.step_prob_reward_min_gap=15 \
     +algorithm.step_prob_reward_assign_mode=segment_last_token \
     +algorithm.adaptive_top_ratio=${adaptive_top_ratio} \
     +algorithm.min_points_per_seg=${min_points_per_seg} \

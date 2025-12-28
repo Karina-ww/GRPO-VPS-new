@@ -3,3 +3,4 @@ training_step_*
 data/
 swanlog/
 tensorboard/
+datasets/

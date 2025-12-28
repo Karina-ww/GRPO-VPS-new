@@ -23,11 +23,21 @@ from verl.utils.reward_score import _default_compute_score
 class NaiveRewardManager:
     """The reward manager."""
 
-    def __init__(self, tokenizer, num_examine, compute_score=None, reward_fn_key="data_source") -> None:
+    def __init__(
+        self, 
+        tokenizer, 
+        num_examine, 
+        compute_score=None, 
+        reward_fn_key="data_source",
+        phase='train',
+        think_mode='R1'
+    ) -> None:
         self.tokenizer = tokenizer
         self.num_examine = num_examine  # the number of batches of decoded responses to print to the console
         self.compute_score = compute_score or _default_compute_score
         self.reward_fn_key = reward_fn_key
+        self.phase = phase  # 'train' or 'validation'
+        self.format_mode = think_mode  # 'R1' (with <think>) or 'R1_nothink'
 
     def __call__(self, data: DataProto, return_dict=False):
         """We will expand this function gradually based on the available datasets"""
@@ -62,24 +72,50 @@ class NaiveRewardManager:
             prompt_str = self.tokenizer.decode(valid_prompt_ids, skip_special_tokens=True)
             response_str = self.tokenizer.decode(valid_response_ids, skip_special_tokens=True)
 
-            ground_truth = data_item.non_tensor_batch["reward_model"]["ground_truth"]
+            # Get ground_truth - support both RLPR format and standard format
+            if "reward_model" in data_item.non_tensor_batch:
+                if isinstance(data_item.non_tensor_batch["reward_model"], dict):
+                    ground_truth = data_item.non_tensor_batch["reward_model"]["ground_truth"]
+                else:
+                    ground_truth = data_item.non_tensor_batch.get("ground_truth", "")
+            else:
+                ground_truth = data_item.non_tensor_batch.get("ground_truth", "")
 
             data_source = data_item.non_tensor_batch[self.reward_fn_key]
 
             extra_info = data_item.non_tensor_batch.get("extra_info", None)
 
+            # Call compute_score with additional parameters
             score = self.compute_score(
                 data_source=data_source,
                 solution_str=response_str,
                 ground_truth=ground_truth,
                 extra_info=extra_info,
+                prompt_str=prompt_str,
+                phase=self.phase,
+                format_mode=self.format_mode
             )
 
+            # Handle different return formats
             if isinstance(score, dict):
                 reward = score["score"]
                 # Store the information including original reward
                 for key, value in score.items():
                     reward_extra_info[key].append(value)
+            elif isinstance(score, tuple):
+                # Extended format: (correctness, format_score, extracted_answer, judge_source, judge_response)
+                if len(score) >= 2:
+                    correctness, format_score = score[0], score[1]
+                    # Combine correctness and format score (weight 0.9 for correctness, 0.1 for format)
+                    reward = 0.9 * correctness + 0.1 * format_score
+                    reward_extra_info['correctness'].append(correctness)
+                    reward_extra_info['format_score'].append(format_score)
+                    if len(score) >= 3:
+                        reward_extra_info['extracted_answer'].append(score[2])
+                    if len(score) >= 4:
+                        reward_extra_info['judge_source'].append(score[3])
+                else:
+                    reward = score[0]
             else:
                 reward = score
 
@@ -96,6 +132,12 @@ class NaiveRewardManager:
                 if isinstance(score, dict):
                     for key, value in score.items():
                         print(f"[{key}]", value)
+                elif isinstance(score, tuple) and len(score) >= 2:
+                    print(f"[score]", reward)
+                    print(f"[correctness]", score[0])
+                    print(f"[format_score]", score[1])
+                    if len(score) >= 3:
+                        print(f"[extracted_answer]", score[2])
                 else:
                     print("[score]", score)
 

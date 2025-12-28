@@ -191,6 +191,7 @@ class TaskRunner:
             num_examine=0,
             compute_score=compute_score,
             reward_fn_key=config.data.reward_fn_key,
+            think_mode=config.reward_model.get("think_mode", "R1_nothink"),
             **reward_kwargs,
         )
 
@@ -218,7 +219,7 @@ class TaskRunner:
         else:
             from verl.trainer.ppo.ray_trainer import RayPPOTrainer
             val_reward_fn = reward_manager_cls(
-            tokenizer=tokenizer, num_examine=1, compute_score=compute_score, reward_fn_key=config.data.reward_fn_key, **reward_kwargs,
+            tokenizer=tokenizer, num_examine=1, compute_score=compute_score, reward_fn_key=config.data.reward_fn_key,phase='validation', **reward_kwargs,
             )
             trainer = RayPPOTrainer(
                 config=config,

@@ -9,7 +9,7 @@ export SWANLAB_API_KEY=yhi3xknn95gSG0YNc7d84
 
 # ------------------------------------- Experiment Parameters -------------------------------------
 project_name="grpo-vps"
-exp_name="adaptive-bs4-alpha06"
+exp_name="adaptive-bs4-alpha16"
 step_rule="adaptive" # top20 / uniform
 
 MODEL_PATH=/jiangwenhao/wengtengjin/models/Qwen2.5-Math-1.5B
